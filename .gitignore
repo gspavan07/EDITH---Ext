@@ -49,3 +49,6 @@ npm-debug.log*
 yarn-debug.log*
 yarn-error.log*
 lerna-debug.log*
+
+# Python
+lib/docs_engine/venv/*

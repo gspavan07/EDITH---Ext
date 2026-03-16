@@ -29,6 +29,8 @@ import {
     parseExtractedLeads,
 } from '../../lib/lead_intelligence';
 import type { LeadGenPlan } from '../../lib/lead_intelligence';
+import { queryDocService } from '../../lib/doc_retrieval';
+
 
 export default defineBackground(() => {
     // Open sidepanel when toolbar icon is clicked
@@ -64,6 +66,14 @@ export default defineBackground(() => {
             // Research: multi-tab parallel — ack immediately, run in background
             sendResponse({ ok: true, conversationId: message.conversationId ?? null });
             runResearchFromPrompt(message).catch((err) => {
+                broadcastEvent({ type: 'agent_error', error: String(err), conversationId: message.conversationId });
+            });
+            return false;
+        }
+
+        if (message.type === 'DOC_RUN') {
+            sendResponse({ ok: true });
+            runDocMode(message).catch((err) => {
                 broadcastEvent({ type: 'agent_error', error: String(err), conversationId: message.conversationId });
             });
             return false;
@@ -1115,3 +1125,108 @@ async function runLeadGen(message: { prompt: string; conversationId?: string | n
         await tabManager.detachAll();
     }
 }
+
+// ─── Doc Mode ─────────────────────────────────────────────────────────────────
+// Expected prompt format (one of the following):
+//   Line 1: document URL
+//   Lines 2+: one question per line
+// OR a single URL with questions inline separated by "?"
+
+async function runDocMode(message: { prompt: string; conversationId?: string | null }) {
+    const settings = await getSettings();
+
+    const conversations = await getConversations();
+    let conv = conversations.find((c) => c.id === message.conversationId);
+    if (!conv) {
+        conv = {
+            id: crypto.randomUUID(),
+            title: `📄 ${message.prompt.slice(0, 55)}`,
+            messages: [],
+            createdAt: Date.now(),
+            updatedAt: Date.now(),
+        };
+    }
+
+    const userMsg: Message = {
+        id: crypto.randomUUID(),
+        role: 'user',
+        content: message.prompt,
+        timestamp: Date.now(),
+    };
+    conv.messages.push(userMsg);
+
+    function progress(text: string) {
+        broadcastEvent({ type: 'agent_progress', text, conversationId: conv!.id });
+    }
+
+    try {
+        // Parse prompt: first line might be a URL, rest are questions.
+        // Or if conversation already has an activeDocUrl, use it.
+        const lines = message.prompt.trim().split('\n').map((l) => l.trim()).filter(Boolean);
+        let docUrl = lines[0].startsWith('http') ? lines[0] : null;
+        let questions = docUrl ? lines.slice(1) : lines;
+
+        // Use active doc from conversation if no new URL provided
+        if (!docUrl && conv.activeDocUrl) {
+            docUrl = conv.activeDocUrl;
+        }
+
+        if (!docUrl) {
+            throw new Error('Please start your message with a valid document URL (http/https), or upload a file first.');
+        }
+
+        if (questions.length === 0) {
+            // Default to summary if no questions
+            questions = ['Please provide a concise summary of this document.'];
+        }
+
+        // Update active doc context if it changed
+        if (docUrl !== conv.activeDocUrl) {
+            conv.activeDocUrl = docUrl;
+            conv.activeDocName = docUrl.split('/').pop() || 'Document';
+        }
+
+        const { docServiceUrl, docServiceToken } = settings;
+
+        if (!docServiceUrl) {
+            throw new Error('Doc Service URL is not configured. Go to Settings and set it (default: http://localhost:8000).');
+        }
+
+        progress(`📄 Fetching and parsing document...`);
+        progress(`🔍 Answering ${questions.length} question${questions.length > 1 ? 's' : ''} using Groq...`);
+
+        const result = await queryDocService(docUrl, questions, docServiceUrl, docServiceToken);
+
+        // Format the answers
+        let answerContent = `📄 **Document Q&A Results**\n\n`;
+        result.answers.forEach((ans, i) => {
+            answerContent += `**Q${i + 1}: ${questions[i]}**\n${ans}\n\n`;
+        });
+        answerContent = answerContent.trim();
+
+        conv.messages.push({
+            id: crypto.randomUUID(),
+            role: 'assistant',
+            content: answerContent,
+            timestamp: Date.now(),
+        });
+        conv.updatedAt = Date.now();
+        await saveConversation(conv);
+
+        broadcastEvent({ type: 'agent_done', conversationId: conv.id });
+
+    } catch (err: unknown) {
+        const errMsg = String(err);
+        progress(`❌ Doc error: ${errMsg.slice(0, 120)}`);
+        conv.messages.push({
+            id: crypto.randomUUID(),
+            role: 'assistant',
+            content: `❌ ${errMsg}`,
+            timestamp: Date.now(),
+        });
+        conv.updatedAt = Date.now();
+        await saveConversation(conv);
+        broadcastEvent({ type: 'agent_error', error: errMsg, conversationId: conv.id });
+    }
+}
+

@@ -6,12 +6,16 @@ export const STORAGE_KEYS = {
     CONVERSATIONS: 'edith_conversations',
     MCP_SERVERS: 'edith_mcp_servers',
     SCHEDULES: 'edith_schedules',
+    DOC_SERVICE_URL: 'edith_doc_service_url',
+    DOC_SERVICE_TOKEN: 'edith_doc_service_token',
 } as const;
 
 export interface StoredSettings {
     apiKey: string;
     apiBaseUrl: string;
     model: string;
+    docServiceUrl: string;
+    docServiceToken: string;
 }
 
 export interface Message {
@@ -34,6 +38,8 @@ export interface Conversation {
     id: string;
     title: string;
     messages: Message[];
+    activeDocUrl?: string;
+    activeDocName?: string;
     createdAt: number;
     updatedAt: number;
 }
@@ -59,12 +65,14 @@ export interface ScheduledTask {
 export async function getSettings(): Promise<StoredSettings> {
     return new Promise((resolve) => {
         chrome.storage.local.get(
-            [STORAGE_KEYS.API_KEY, STORAGE_KEYS.API_BASE_URL, STORAGE_KEYS.MODEL],
+            [STORAGE_KEYS.API_KEY, STORAGE_KEYS.API_BASE_URL, STORAGE_KEYS.MODEL, STORAGE_KEYS.DOC_SERVICE_URL, STORAGE_KEYS.DOC_SERVICE_TOKEN],
             (result) => {
                 resolve({
                     apiKey: result[STORAGE_KEYS.API_KEY] || '',
                     apiBaseUrl: result[STORAGE_KEYS.API_BASE_URL] || 'https://api.openai.com/v1',
                     model: result[STORAGE_KEYS.MODEL] || 'gpt-5-nano',
+                    docServiceUrl: result[STORAGE_KEYS.DOC_SERVICE_URL] || 'http://localhost:8000',
+                    docServiceToken: result[STORAGE_KEYS.DOC_SERVICE_TOKEN] || '',
                 });
             }
         );
@@ -76,6 +84,8 @@ export async function saveSettings(settings: Partial<StoredSettings>): Promise<v
     if (settings.apiKey !== undefined) data[STORAGE_KEYS.API_KEY] = settings.apiKey;
     if (settings.apiBaseUrl !== undefined) data[STORAGE_KEYS.API_BASE_URL] = settings.apiBaseUrl;
     if (settings.model !== undefined) data[STORAGE_KEYS.MODEL] = settings.model;
+    if (settings.docServiceUrl !== undefined) data[STORAGE_KEYS.DOC_SERVICE_URL] = settings.docServiceUrl;
+    if (settings.docServiceToken !== undefined) data[STORAGE_KEYS.DOC_SERVICE_TOKEN] = settings.docServiceToken;
     return new Promise((resolve) => {
         chrome.storage.local.set(data, resolve);
     });

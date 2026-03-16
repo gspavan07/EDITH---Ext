@@ -1,10 +1,12 @@
 import React, { useState, useEffect, useRef, useCallback } from 'react';
 import type { Message, Conversation, StoredSettings } from '../../lib/storage';
-import { getSettings, saveSettings, getConversations } from '../../lib/storage';
+import { getSettings, saveSettings, getConversations, saveConversation } from '../../lib/storage';
 import { useSpeechToText } from './useSpeechToText';
+import { uploadDocAndQuery } from '../../lib/doc_retrieval';
+
 
 type View = 'chat' | 'settings' | 'history';
-type ChatMode = 'chat' | 'agent' | 'research';
+type ChatMode = 'chat' | 'agent' | 'research' | 'doc';
 
 export default function App() {
     const [view, setView] = useState<View>('chat');
@@ -12,6 +14,8 @@ export default function App() {
         apiKey: '',
         apiBaseUrl: 'https://api.openai.com/v1',
         model: 'gpt-5-nano',
+        docServiceUrl: 'http://localhost:8000',
+        docServiceToken: '',
     });
     const [conversations, setConversations] = useState<Conversation[]>([]);
     const [activeConvId, setActiveConvId] = useState<string | null>(null);
@@ -22,8 +26,11 @@ export default function App() {
     const [progressLog, setProgressLog] = useState<string[]>([]);
     const [statusText, setStatusText] = useState('');
     const [speechError, setSpeechError] = useState<string | null>(null);
+    const [selectedFile, setSelectedFile] = useState<File | null>(null);
     const messagesEndRef = useRef<HTMLDivElement>(null);
     const pendingSpeechRef = useRef<string | null>(null);
+    const fileInputRef = useRef<HTMLInputElement>(null);
+
 
     // Load initial data
     useEffect(() => {
@@ -108,21 +115,26 @@ export default function App() {
     };
 
     const sendMessage = useCallback(async () => {
-        if (!input.trim() || isRunning) return;
+        if ((!input.trim() && !selectedFile) || isRunning) return;
+
         const prompt = input.trim();
         setInput('');
         setIsRunning(true);
         setProgressLog([]);
-        setStatusText(mode === 'agent' ? 'Starting agent...' : mode === 'research' ? 'Starting research...' : 'Thinking...');
+        setStatusText(mode === 'agent' ? 'Starting agent...' : mode === 'research' ? 'Starting research...' : mode === 'doc' ? 'Processing document...' : 'Thinking...');
 
         // Optimistically show user message
+        const displayContent = selectedFile
+            ? `📎 ${selectedFile.name}${input.trim() ? `\n${input.trim()}` : ''}`
+            : prompt;
         const userMsg: Message = {
             id: crypto.randomUUID(),
             role: 'user',
-            content: prompt,
+            content: displayContent,
             timestamp: Date.now(),
         };
         setMessages((prev) => [...prev, userMsg]);
+
 
         try {
             if (mode === 'agent') {
@@ -137,6 +149,47 @@ export default function App() {
                 // Multi-tab research mode
                 await chrome.runtime.sendMessage({
                     type: 'RESEARCH_RUN',
+                    prompt,
+                    conversationId: activeConvId,
+                });
+            } else if (mode === 'doc' && selectedFile) {
+                // Doc upload mode — call API directly from sidepanel
+                const file = selectedFile;
+                setSelectedFile(null);
+                const lines = prompt.split('\n').map((l) => l.trim()).filter(Boolean);
+                const questions = lines.length > 0 ? lines : ['Summarize this document.'];
+                setProgressLog(['📄 Uploading and parsing document...', `🔍 Answering ${questions.length} question(s) via Groq...`]);
+
+                const result = await uploadDocAndQuery(file, questions, settings.docServiceUrl || 'http://localhost:8000');
+
+                let answerContent = `📎 **${file.name} — Q&A Results**\n\n`;
+                result.answers.forEach((ans, i) => {
+                    answerContent += `**Q${i + 1}: ${questions[i]}**\n${ans}\n\n`;
+                });
+
+                const assistantMsg: Message = { id: crypto.randomUUID(), role: 'assistant', content: answerContent.trim(), timestamp: Date.now() };
+                setMessages((prev) => [...prev, assistantMsg]);
+
+                // Persist conversation
+                const convs = await getConversations();
+                let conv = convs.find((c) => c.id === activeConvId);
+                if (!conv) {
+                    conv = { id: crypto.randomUUID(), title: `📎 ${file.name}`, messages: [], createdAt: Date.now(), updatedAt: Date.now() };
+                }
+                conv.activeDocUrl = `file://${file.name}`;
+                conv.activeDocName = file.name;
+                conv.messages.push(userMsg, assistantMsg);
+                conv.updatedAt = Date.now();
+                await saveConversation(conv);
+                setActiveConvId(conv.id);
+
+                setIsRunning(false);
+                setProgressLog([]);
+                setStatusText('');
+            } else if (mode === 'doc') {
+                // Doc URL mode — fire-and-forget, background pushes events
+                await chrome.runtime.sendMessage({
+                    type: 'DOC_RUN',
                     prompt,
                     conversationId: activeConvId,
                 });
@@ -163,6 +216,7 @@ export default function App() {
         } catch (err) {
             setIsRunning(false);
             setStatusText('');
+            setProgressLog([]);
             const errMsg: Message = {
                 id: crypto.randomUUID(),
                 role: 'assistant',
@@ -171,7 +225,8 @@ export default function App() {
             };
             setMessages((prev) => [...prev, errMsg]);
         }
-    }, [input, isRunning, mode, activeConvId]);
+    }, [input, isRunning, mode, activeConvId, selectedFile, settings]);
+
 
     // Auto-send after speech result fills the input
     useEffect(() => {
@@ -293,9 +348,26 @@ export default function App() {
                             placeholder="gpt-5-nano"
                             style={inputStyle}
                         />
-                        {/* <p style={{ fontSize: 11, marginTop: 4, color: 'var(--text-secondary)' }}>
-                            Any OpenAI-compatible model: gpt-5-nano, etc.
-                        </p> */}
+                    </Field>
+                    <div style={{ borderTop: '1px solid var(--border)', margin: '14px 0 12px', opacity: 0.5 }} />
+                    <p style={{ fontSize: 11, color: 'var(--text-secondary)', marginBottom: 10, fontWeight: 600 }}>📄 DOC ENGINE</p>
+                    <Field label="Doc Service URL">
+                        <input
+                            type="text"
+                            value={settings.docServiceUrl}
+                            onChange={(e) => setSettings({ ...settings, docServiceUrl: e.target.value })}
+                            placeholder="http://localhost:8000"
+                            style={inputStyle}
+                        />
+                    </Field>
+                    <Field label="Doc Service Token">
+                        <input
+                            type="password"
+                            value={settings.docServiceToken}
+                            onChange={(e) => setSettings({ ...settings, docServiceToken: e.target.value })}
+                            placeholder="your_secure_token"
+                            style={inputStyle}
+                        />
                     </Field>
                     <button
                         onClick={saveAppSettings}
@@ -400,7 +472,7 @@ export default function App() {
                     <div style={{ flexShrink: 0, padding: '10px 12px', borderTop: '1px solid var(--border)', background: 'var(--bg-secondary)' }}>
                         {/* Mode toggle */}
                         <div style={{ display: 'flex', gap: 6, marginBottom: 8, alignItems: 'center' }}>
-                            {(['chat', 'agent', 'research'] as ChatMode[]).map((m) => (
+                            {(['chat', 'agent', 'research', 'doc'] as ChatMode[]).map((m) => (
                                 <button
                                     key={m}
                                     onClick={() => setMode(m)}
@@ -411,7 +483,7 @@ export default function App() {
                                         border: `1px solid ${mode === m ? 'var(--accent)' : 'var(--border)'}`,
                                     }}
                                 >
-                                    {m === 'agent' ? '🤖 Agent' : m === 'research' ? '🔬 Research' : '💬 Chat'}
+                                    {m === 'agent' ? '🤖 Agent' : m === 'research' ? '🔬 Research' : m === 'doc' ? '📄 Doc' : '💬 Chat'}
                                 </button>
                             ))}
 
@@ -420,6 +492,9 @@ export default function App() {
                             )}
                             {mode === 'research' && (
                                 <span style={{ fontSize: 11, color: 'var(--warning)' }}>Multi-tab parallel</span>
+                            )}
+                            {mode === 'doc' && (
+                                <span style={{ fontSize: 11, color: 'var(--accent)' }}>URL + questions → Groq</span>
                             )}
                         </div>
 
@@ -445,12 +520,94 @@ export default function App() {
                             </div>
                         )}
 
+                        {/* File selected indicator — Doc mode only */}
+                        {mode === 'doc' && selectedFile && (
+                            <div style={{
+                                display: 'flex', alignItems: 'center', gap: 6, marginBottom: 6,
+                                padding: '5px 10px', borderRadius: 8,
+                                background: 'var(--accent-dim)', border: '1px solid var(--accent)',
+                                fontSize: 12,
+                            }}>
+                                <span>📎</span>
+                                <span style={{ flex: 1, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', color: 'var(--text-primary)' }}>
+                                    {selectedFile.name}
+                                </span>
+                                <button
+                                    onClick={() => setSelectedFile(null)}
+                                    style={{ background: 'none', border: 'none', cursor: 'pointer', color: 'var(--text-secondary)', fontSize: 13, padding: 0 }}
+                                >
+                                    ✕
+                                </button>
+                            </div>
+                        )}
+
+                        {/* Persistent Doc context indicator — Doc mode only */}
+                        {mode === 'doc' && !selectedFile && conversations.find(c => c.id === activeConvId)?.activeDocUrl && (
+                            <div style={{
+                                display: 'flex', alignItems: 'center', gap: 6, marginBottom: 6,
+                                padding: '5px 10px', borderRadius: 8,
+                                background: 'rgba(92,115,242,0.1)', border: '1px solid rgba(92,115,242,0.2)',
+                                fontSize: 11, color: 'var(--text-secondary)',
+                            }}>
+                                <span style={{ opacity: 0.7 }}>Context:</span>
+                                <span style={{ fontWeight: 600, color: 'var(--accent)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                                    {conversations.find(c => c.id === activeConvId)?.activeDocName}
+                                </span>
+                                <div style={{ flex: 1 }} />
+                                <span style={{ fontSize: 10, opacity: 0.6 }}>Active</span>
+                            </div>
+                        )}
+
+                        {/* Hidden file input — Doc mode */}
+                        {mode === 'doc' && (
+                            <input
+                                ref={fileInputRef}
+                                type="file"
+                                accept=".pdf,.docx,.pptx,.xlsx,.xls,.jpg,.jpeg,.png,.bmp,.gif,.tiff"
+                                style={{ display: 'none' }}
+                                onChange={(e) => {
+                                    const f = e.target.files?.[0];
+                                    if (f) setSelectedFile(f);
+                                    e.target.value = '';
+                                }}
+                            />
+                        )}
+
                         <div style={{ display: 'flex', gap: 8, background: 'var(--bg-card)', border: '1px solid var(--border)', borderRadius: 12, padding: '8px 10px', alignItems: 'center' }}>
+                            {/* 📎 Upload button — Doc mode only */}
+                            {mode === 'doc' && (
+                                <button
+                                    onClick={() => fileInputRef.current?.click()}
+                                    disabled={isRunning}
+                                    title="Attach a file (PDF, DOCX, image, PPTX, XLSX)"
+                                    style={{
+                                        width: 32, height: 32, borderRadius: 8, flexShrink: 0,
+                                        cursor: isRunning ? 'not-allowed' : 'pointer',
+                                        background: selectedFile ? 'var(--accent)' : 'transparent',
+                                        border: `1px solid ${selectedFile ? 'var(--accent)' : 'var(--border)'}`,
+                                        color: selectedFile ? '#fff' : 'var(--text-secondary)',
+                                        display: 'flex', alignItems: 'center', justifyContent: 'center',
+                                        fontSize: 15, opacity: isRunning ? 0.4 : 1,
+                                        transition: 'all 0.2s ease',
+                                    }}
+                                >
+                                    📎
+                                </button>
+                            )}
                             <textarea
                                 value={input}
                                 onChange={(e) => setInput(e.target.value)}
                                 onKeyDown={handleKeyDown}
-                                placeholder={isListening ? 'Listening...' : mode === 'agent' ? 'Give EDITH a browser task...' : mode === 'research' ? 'What do you want to research across sites?' : 'Ask EDITH anything...'}
+                                placeholder={
+                                    isListening ? 'Listening...' : 
+                                    mode === 'agent' ? 'Give EDITH a browser task...' : 
+                                    mode === 'research' ? 'What do you want to research across sites?' : 
+                                    mode === 'doc' ? 
+                                        (conversations.find(c => c.id === activeConvId)?.activeDocName 
+                                            ? `Ask about: ${conversations.find(c => c.id === activeConvId)?.activeDocName}` 
+                                            : 'Ask your questions')
+                                        : 'Ask EDITH anything...'
+                                }
                                 rows={1}
                                 disabled={isRunning || isListening}
                                 style={{
@@ -498,10 +655,10 @@ export default function App() {
                             ) : (
                                 <button
                                     onClick={sendMessage}
-                                    disabled={!input.trim()}
+                                    disabled={!input.trim() && !selectedFile && !(mode === 'doc' && conversations.find(c => c.id === activeConvId)?.activeDocUrl)}
                                     style={{
                                         width: 32, height: 32, borderRadius: 8, flexShrink: 0, cursor: 'pointer',
-                                        background: !input.trim() ? 'rgba(92,115,242,0.3)' : 'var(--accent)',
+                                        background: (!input.trim() && !selectedFile && !(mode === 'doc' && conversations.find(c => c.id === activeConvId)?.activeDocUrl)) ? 'rgba(92,115,242,0.3)' : 'var(--accent)',
                                         border: 'none', color: '#fff',
                                         display: 'flex', alignItems: 'center', justifyContent: 'center',
                                     }}
@@ -509,6 +666,7 @@ export default function App() {
                                     ➤
                                 </button>
                             )}
+
                         </div>
                         {/* <p style={{ fontSize: 10, marginTop: 6, textAlign: 'center', color: 'var(--text-secondary)', opacity: 0.6 }}>
                             Enter to send · Shift+Enter for new line · 🎤 Voice input

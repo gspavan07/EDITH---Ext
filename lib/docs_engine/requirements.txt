@@ -1,0 +1,17 @@
+fastapi
+uvicorn
+pymupdf
+python-docx
+pillow
+pytesseract
+python-pptx
+pandas
+openpyxl
+sentence-transformers
+faiss-cpu
+groq
+python-dotenv
+requests
+beautifulsoup4
+numpy
+python-multipart
