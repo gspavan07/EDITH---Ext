@@ -28,8 +28,22 @@ logging.basicConfig(level=logging.INFO, format="%(asctime)s - %(levelname)s - %(
 logger = logging.getLogger(__name__)
 
 # ─── Prompt Template ─────────────────────────────────────────────────────────
-PROMPT_TEMPLATE = """You are a document analysis assistant. Answer the question based ONLY on the provided document excerpts.
-If the answer is not found in the excerpts, say "Not found in document."
+PROMPT_TEMPLATE = """You are an expert document analyst. Your task is to answer questions 
+accurately based ONLY on the provided document clauses below.
+
+CRITICAL INSTRUCTIONS:
+1. Use ONLY the information from the clauses provided — never use external knowledge
+2. Be specific about numbers, dates, percentages, and conditions mentioned
+3. If multiple conditions apply, list them clearly
+4. Use the exact terminology from the document when possible
+5. If the clauses do not contain enough information to answer, respond with:
+   "This information is not covered in the provided clauses."
+
+ANSWER GUIDELINES:
+- Match answer length to question complexity (brief for simple questions, detailed for multi-part ones)
+- When relevant, always mention: limits, exclusions, conditions, effective dates, and eligibility criteria
+- Cite specific clause numbers or section titles if available
+- Answer in the same language as the question
 
 Document Excerpts:
 {context}

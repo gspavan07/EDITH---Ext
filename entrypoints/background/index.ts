@@ -17,7 +17,7 @@ import {
     setValue,
     waitForNetworkIdle,
 } from '../../lib/automation';
-import { SYSTEM_PROMPT, formatSnapshot, BROWSER_TOOLS, pruneHistory, TASK_COMPLETE_SIGNAL } from '../../lib/agent';
+import { SYSTEM_PROMPT, formatSnapshot, BROWSER_TOOLS, pruneHistory, TASK_COMPLETE_SIGNAL, CHAT_SYSTEM_PROMPT } from '../../lib/agent';
 import { decomposeTask, runSubTask, aggregateResults } from '../../lib/research';
 import type { SubTaskResult, ResearchPlan } from '../../lib/research';
 import { tabManager } from '../../lib/tab_manager';
@@ -155,7 +155,7 @@ async function handleChat(message: { conversationId?: string | null; prompt: str
     };
     conv.messages.push(userMsg);
 
-    const response = await callLLM(settings, SYSTEM_PROMPT, conv.messages, []);
+    const response = await callLLM(settings, CHAT_SYSTEM_PROMPT, conv.messages, []);
 
     const assistantMsg: Message = {
         id: crypto.randomUUID(),
